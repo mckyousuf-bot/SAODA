@@ -3,27 +3,98 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SAODA (সওদা)</title>
+  <title>SAODA — Offline-First Store & Stock</title>
   <link rel="manifest" href="./manifest.json" />
   <meta name="theme-color" content="#0f172a" />
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <style>
-    body { margin: 0; font-family: system-ui, sans-serif; background: #f8fafc; }
-    #offline-bar { display: none; background: #b91c1c; color: #fff; text-align: center; padding: 8px; font-size: 14px; }
-    iframe { width: 100%; height: 100vh; border: 0; display: block; }
+    :root { --bg:#f8fafc; --card:#fff; --text:#0f172a; --muted:#64748b; --accent:#0f172a; --ok:#15803d; --warn:#b91c1c; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
+    header { position:sticky; top:0; z-index:10; display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; padding:12px 16px; background:var(--accent); color:#fff; }
+    .badge { padding:4px 10px; border-radius:999px; font-size:12px; font-weight:600; background:#16a34a; }
+    .badge.offline { background:var(--warn); }
+    .wrap { max-width:1200px; margin:16px auto; padding:0 16px; }
+    .toolbar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px; }
+    button, .file-btn { border:0; border-radius:8px; padding:9px 14px; font-size:14px; cursor:pointer; background:#e2e8f0; color:var(--text); font-weight:600; }
+    button.primary { background:#2563eb; color:#fff; }
+    button.success { background:var(--ok); color:#fff; }
+    .grid { display:grid; grid-template-columns:2fr 1fr; gap:16px; }
+    @media (max-width:900px) { .grid { grid-template-columns:1fr; } }
+    .card { background:var(--card); border-radius:12px; padding:14px; box-shadow:0 1px 4px rgba(0,0,0,.08); }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { padding:8px; border-bottom:1px solid #e2e8f0; text-align:left; }
+    input, select { width:100%; padding:8px; margin-bottom:8px; border:1px solid #cbd5e1; border-radius:8px; }
+    .row { display:flex; gap:8px; }
+    .muted { color:var(--muted); font-size:12px; }
+    #log { max-height:180px; overflow:auto; font-size:12px; background:#f1f5f9; padding:8px; border-radius:8px; }
   </style>
 </head>
 <body>
-  <div id="offline-bar">আপনি বর্তমানে অফলাইনে আছেন। ইন্টারনেট ফিরলে লাইভ অর্ডার ও ডাটা সিঙ্ক হবে।</div>
-  <iframe id="app-frame" src="https://script.google.com/macros/s/AKfycbwGKzpNAi8exQEVOw9QMa430pCK6vawUMKkh1fyf9bxOsjRTMYKBpsS75CXN56lIUuA3Q/exec"></iframe>
-  <script>
-    const bar = document.getElementById('offline-bar');
-    const syncNet = () => { bar.style.display = navigator.onLine ? 'none' : 'block'; };
-    window.addEventListener('online', syncNet);
-    window.addEventListener('offline', syncNet);
-    syncNet();
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
-    }
-  </script>
+  <header>
+    <div>
+      <strong>SAODA সওদা</strong>
+      <span class="muted" style="color:#cbd5e1; margin-left:8px;">Offline DB + Excel + Sheets Sync</span>
+    </div>
+    <div style="display:flex; gap:8px; align-items:center;">
+      <span id="pendingCount" class="badge" style="background:#334155;">Pending: 0</span>
+      <span id="netStatus" class="badge">Online</span>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="toolbar">
+      <label class="file-btn primary">
+        Excel ইমপোর্ট (.xlsx)
+        <input type="file" id="excelInput" accept=".xlsx,.xls,.csv" hidden />
+      </label>
+      <button class="success" id="exportExcelBtn">Updated Excel ডাউনলোড</button>
+      <button id="pullSheetsBtn">Sheets থেকে প্রোডাক্ট আনুন</button>
+      <button id="syncNowBtn">এখনই Sync করুন</button>
+      <input id="searchInput" placeholder="পণ্য, SKU বা স্টোর খুঁজুন..." style="max-width:260px; margin:0 0 0 auto;" />
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h3>অফলাইন প্রোডাক্ট ও স্টক</h3>
+        <div style="overflow:auto; max-height:520px;">
+          <table>
+            <thead>
+              <tr>
+                <th>ID / SKU</th>
+                <th>পণ্য</th>
+                <th>দাম</th>
+                <th>স্টক</th>
+                <th>অ্যাকশন</th>
+              </tr>
+            </thead>
+            <tbody id="productTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:16px;">
+        <div class="card">
+          <h3>দ্রুত অর্ডার / হিসাব (অফলাইন সেভ)</h3>
+          <select id="orderProductSelect"></select>
+          <div class="row">
+            <input type="number" id="orderQty" min="1" value="1" placeholder="পরিমাণ" />
+            <input type="number" id="deliveryCharge" value="60" placeholder="ডেলিভারি চার্জ" />
+          </div>
+          <input id="customerName" placeholder="কাস্টমারের নাম" />
+          <input id="customerPhone" placeholder="ফোন নম্বর" />
+          <input id="customerDistrict" placeholder="জেলা (যেমন: ঢাকা)" />
+          <button class="primary" id="saveOrderBtn" style="width:100%;">অর্ডার সেভ ও স্টক কমান</button>
+        </div>
+
+        <div class="card">
+          <h3>সিঙ্ক ও স্টক লগ</h3>
+          <div id="log"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
 </body>
 </html>
